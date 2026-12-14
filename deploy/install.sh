@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Installs the updater on Debian/Ubuntu and prints the cron line to schedule it.
-# Run as your normal user, from any folder: bash deploy/install.sh
+# Run from any folder, as the user whose crontab will run it: bash deploy/install.sh
 set -euo pipefail
 
-if [[ $EUID -eq 0 ]]; then
-  echo "Run this as your normal user, not root; it calls sudo when needed." >&2
-  exit 1
-fi
+# Root needs no sudo, and minimal servers may not have it.
+SUDO="sudo"
+if [[ $EUID -eq 0 ]]; then SUDO=""; fi
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ "$APP_DIR" =~ [[:space:]%] ]]; then
@@ -15,8 +14,8 @@ if [[ "$APP_DIR" =~ [[:space:]%] ]]; then
 fi
 cd "$APP_DIR"
 
-sudo apt-get update
-sudo apt-get install -y python3-venv xvfb xauth cron
+$SUDO apt-get update
+$SUDO apt-get install -y python3-venv xvfb xauth cron
 
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
@@ -28,7 +27,7 @@ if [[ -f data/session.json ]]; then chmod 600 data/session.json; fi
 if [[ ! -f .env ]]; then cp .env.example .env; fi
 chmod 600 .env  # holds the Naukri password
 
-sudo systemctl enable --now cron
+$SUDO systemctl enable --now cron
 
 # 08:50 in India, written in this server's own timezone, which is what cron uses.
 CRON_TIME="$(date -d '08:50 +0530' '+%-M %-H')"

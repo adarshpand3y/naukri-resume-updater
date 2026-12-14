@@ -4,7 +4,7 @@ Installs the updater on a Linux server and runs it every day at 08:50 India time
 
 **You need**
 - Ubuntu 22.04+ or Debian 12+, with about 1 GB of RAM and 2 GB of free disk space
-- SSH access as a normal user who can use `sudo`
+- SSH access as root or as a user who can use `sudo`. Use the same user for every step
 - The updater already working on your Windows PC
 
 Replace `USER`, `SERVER` and `YOUR_RESUME.pdf` in the commands below.
