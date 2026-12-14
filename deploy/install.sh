@@ -15,7 +15,8 @@ fi
 cd "$APP_DIR"
 
 $SUDO apt-get update
-$SUDO apt-get install -y python3-venv xvfb xauth cron
+# libatomic1 is needed by the Node.js that Playwright bundles.
+$SUDO apt-get install -y python3-venv xvfb xauth cron libatomic1
 
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
