@@ -1,0 +1,6 @@
+# The session file gives full access to your Naukri account.
+data/
+.env
+.venv/
+__pycache__/
+.pytest_cache/
