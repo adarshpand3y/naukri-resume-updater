@@ -27,17 +27,19 @@ ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 SESSION = DATA / "session.json"
 
-LOGIN_URL = "https://www.naukri.com/nlogin/login"
-PROFILE_URL = "https://www.naukri.com/mnjuser/profile"
+HOME_URL = "https://www.naukri.com/"
 
 # If Naukri changes its profile page, these are the lines to fix.
 FILE_INPUT = "#attachCV"
 UPDATE_BUTTON = "input[value='Update resume' i], button:has-text('Update resume')"
 UPLOAD_DATE = "[class*='updateOn']"
-LOGIN_FORM = "#loginForm"
-LOGIN_EMAIL = "#usernameField"
-LOGIN_PASSWORD = "#passwordField"
-LOGIN_ERROR = "[class*='server-err'], .erLbl"
+PROFILE_LINK = "a[href*='/mnjuser/profile']"  # on the homepage only when logged in
+LOGIN_BUTTON = "#login_Layer"  # on the homepage only when logged out; opens the login panel
+LOGIN_FORM = "form[name='login-form']"
+LOGIN_EMAIL = f"{LOGIN_FORM} input[type='text']"
+LOGIN_PASSWORD = f"{LOGIN_FORM} input[type='password']"
+LOGIN_SUBMIT = f"{LOGIN_FORM} button.loginButton"
+LOGIN_ERROR = f"{LOGIN_FORM} [role='alert'], [class*='server-err'], .erLbl"
 CAPTCHA = "iframe[src*='recaptcha'][src*='bframe']"  # in the page but hidden until a challenge is shown
 OTP_TEXT = re.compile(r"enter (the |your )?(\d.digit )?(otp|verification code)", re.I)
 SUCCESS_TEXT = re.compile(r"successfully (uploaded|updated)|(uploaded|updated) successfully", re.I)
@@ -189,41 +191,81 @@ def pause(page):
     page.wait_for_timeout(random.uniform(*PAUSE_SECONDS) * 1000)
 
 
-def open_profile(page, timeout=45):
-    """Open the profile page, or raise an error that says why it is unavailable."""
+def visit(page, url):
     pause(page)
-    response = page.goto(PROFILE_URL, wait_until="domcontentloaded", timeout=60_000)
+    try:
+        response = page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+    except PlaywrightError as error:
+        if re.search(r"ERR_(HTTP2_PROTOCOL_ERROR|CONNECTION_RESET)", str(error)):
+            raise Blocked("Naukri closed the connection; it may be refusing this computer's IP address.") from None
+        raise
     if response and response.status in (403, 429):
         raise Blocked(f"Naukri refused the request (HTTP {response.status}).")
+
+
+def open_home(page, timeout=30):
+    """Open the homepage and return whether we are logged in."""
+    visit(page, HOME_URL)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if page.locator(PROFILE_LINK).count():
+            return True
+        if page.locator(LOGIN_BUTTON).filter(visible=True).count():
+            # The button could show briefly before a logged-in visitor is redirected.
+            page.wait_for_timeout(3000)
+            return page.locator(PROFILE_LINK).count() > 0
+        page.wait_for_timeout(500)
+    raise UpdaterError("The homepage opened but no login button was found; its layout may have changed.")
+
+
+def open_profile(page):
+    """Click through from the homepage to the profile page, where the resume is uploaded."""
+    pause(page)
+    page.locator(PROFILE_LINK).filter(visible=True).first.click()
+    wait_for_profile(page)
+
+
+def reload_profile(page):
+    visit(page, page.url.split("#")[0])
+    wait_for_profile(page)
+
+
+def wait_for_profile(page, timeout=45):
+    """Wait for the upload control, or raise an error that says why it is unavailable."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         # An expired session is sent to the login page by script, after the page loads.
         if "/nlogin" in page.url:
             raise SessionExpired("The session has expired. Set NAUKRI_EMAIL and NAUKRI_PASSWORD in .env, or run 'login' again.")
-        if page.locator(FILE_INPUT).count() or page.locator(UPDATE_BUTTON).count():
+        if page.locator("h1", has_text="Access Denied").count():
+            raise Blocked("Naukri refused the profile page.")
+        on_profile = "/profile" in page.url  # false until the click has taken effect
+        if on_profile and (page.locator(FILE_INPUT).count() or page.locator(UPDATE_BUTTON).count()):
             return
         page.wait_for_timeout(500)
     raise UpdaterError("Profile page opened but no resume upload control was found; its layout may have changed.")
 
 
 def log_in(page, credentials):
-    """Submit the login form once. Never retries, so a wrong password cannot lock the account."""
+    """Submit the homepage login panel once. Never retries, so a wrong password cannot lock the account."""
+    if not credentials:
+        raise SessionExpired("Not logged in. Set NAUKRI_EMAIL and NAUKRI_PASSWORD in .env, or run 'login'.")
     log.info("Logging in with the email and password from .env")
     email, password = credentials
     try:
         pause(page)
-        response = page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=60_000)
-        if response and response.status in (403, 429):
-            raise Blocked(f"Naukri refused the login page (HTTP {response.status}).")
+        page.locator(LOGIN_BUTTON).click()
         pause(page)
         page.locator(LOGIN_EMAIL).fill(email)
         pause(page)
         page.locator(LOGIN_PASSWORD).fill(password)
         pause(page)
-        page.locator(LOGIN_FORM).get_by_role("button", name="Login", exact=True).click()
+        page.locator(LOGIN_SUBMIT).click()
     except PlaywrightError:
         # Playwright's message can contain the typed password, so it must not reach the log.
         raise LoginFailed("Could not fill in the login form; its layout may have changed.") from None
+    wait_for_login(page)
+    save_session(page.context)  # now, so a failed upload does not cost another login
 
 
 def wait_for_login(page, timeout=45):
@@ -234,7 +276,7 @@ def wait_for_login(page, timeout=45):
             raise LoginFailed("Naukri asked for a CAPTCHA. Run 'login' and complete it by hand.")
         if page.get_by_text(OTP_TEXT).filter(visible=True).count():
             raise LoginFailed("Naukri asked for an OTP. Run 'login' and enter it by hand.")
-        if "/nlogin" not in page.url:
+        if page.locator(PROFILE_LINK).count():
             return
         errors = page.locator(LOGIN_ERROR).filter(visible=True).all_inner_texts()
         if any(text.strip() for text in errors):
@@ -270,7 +312,7 @@ def upload_resume(page, resume, confirm_timeout=30):
         accepted = message.count() > messages_before
 
     # Reload, so the date comes from Naukri and not from the page's own state.
-    open_profile(page)
+    reload_profile(page)
     after = read_upload_date(page)
     return judge(before, after, accepted, today)
 
@@ -281,8 +323,9 @@ def judge(before, after, accepted, today):
         raise UpdaterError(f"Upload not confirmed: the profile still shows {after}.")
     if accepted:
         return f"Resume uploaded; profile shows {after or 'no readable date'}."
-    if after and before != after:
-        return f"Resume uploaded; profile date changed from {before or 'unknown'} to {after}."
+    # An unknown earlier date proves nothing: today's date may come from an earlier run today.
+    if before and after and before != after:
+        return f"Resume uploaded; profile date changed from {before} to {after}."
     raise UpdaterError("Upload not confirmed: no success message and no change in the upload date.")
 
 
@@ -312,35 +355,33 @@ def command_login():
         browser = launch(playwright)
         context = new_context(browser, use_session=False)
         page = context.new_page()
-        page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=60_000)
+        page.goto(HOME_URL, wait_until="domcontentloaded", timeout=60_000)
         input("Log in in the browser window (including any OTP), then press Enter here... ")
-        open_profile(page)
+        if not open_home(page):
+            raise LoginFailed("Naukri still shows you as logged out. Run 'login' again.")
         save_session(context)
         browser.close()
     return f"Session saved to {SESSION}. Treat this file like a password."
 
 
 def command_with_session(action, credentials=None, headless=False):
-    have_session = SESSION.is_file()
-    if not have_session and not credentials:
-        raise SessionExpired("No saved session. Set NAUKRI_EMAIL and NAUKRI_PASSWORD in .env, or run 'login'.")
     with sync_playwright() as playwright:
         browser = launch(playwright, headless)
-        context = new_context(browser, use_session=have_session)
+        context = new_context(browser, use_session=SESSION.is_file())
         page = context.new_page()
         try:
+            fresh_login = not open_home(page)
+            if fresh_login:
+                log_in(page, credentials)
             try:
                 result = action(page)
             except SessionExpired:
-                if not credentials:
+                if fresh_login or not credentials:
                     raise
+                # The homepage looked logged in but the profile disagreed: start clean, once.
+                context.clear_cookies()
+                open_home(page)
                 log_in(page, credentials)
-                wait_for_login(page)
-                try:
-                    open_profile(page)
-                except SessionExpired:
-                    raise LoginFailed("Naukri did not accept the login. Run 'login' by hand.") from None
-                save_session(context)  # now, so a failed upload does not cost another login
                 result = action(page)
             save_session(context)  # keep any cookies Naukri renewed during this run
             return result

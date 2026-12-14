@@ -33,24 +33,33 @@ def site(monkeypatch, tmp_path):
 
         def do_GET(self):
             if self.path.startswith("/nlogin"):
-                return self.reply(f"""<form id="loginForm"><input id="usernameField">
-                    <input type="password" id="passwordField"><span class="erLbl" id="err"></span>
-                    <button type="submit">Login</button><button type="submit">Use OTP to Login</button></form>
+                return self.reply("login page")
+            if state["mode"] == "blocked":
+                return self.reply("Access Denied", 403)
+            if self.path == "/mnjuser/homepage":
+                return self.reply('<a href="/mnjuser/profile">View profile</a>')
+            if self.path == "/" and state["mode"] != "expired":
+                # A login button that shows briefly before the redirect must not cause a login.
+                return self.reply("""<a id="login_Layer">Login</a>
+                    <script>setTimeout(() => location = '/mnjuser/homepage', 700)</script>""")
+            if self.path == "/":
+                return self.reply("""<a id="login_Layer" onclick="panel.hidden = false">Login</a><div id="panel" hidden>
+                    <form name="login-form"><div role="alert" id="err"></div><input type="text" id="user">
+                    <input type="password" id="pass"><button type="submit" class="loginButton">Login</button>
+                    <button class="otpButton">Use OTP to Login</button></form></div>
                     <p id="otp"></p><iframe src="/recaptcha/bframe" id="cap" style="visibility:hidden"></iframe>
-                    <script>loginForm.onsubmit = async (e) => {{
+                    <script>document.forms[0].onsubmit = async (e) => {
                       e.preventDefault();
-                      const body = usernameField.value + '|' + passwordField.value;
-                      const t = await (await fetch('/login', {{method: 'POST', body}})).text();
-                      if (t == 'ok') location = '/home';
+                      const body = user.value + '|' + pass.value;
+                      const t = await (await fetch('/login', {method: 'POST', body})).text();
+                      if (t == 'ok') location = '/mnjuser/homepage';
                       if (t == 'wrong') err.textContent = 'Invalid details';
                       if (t == 'otp') otp.textContent = 'Enter the OTP sent to your phone';
                       if (t == 'captcha') cap.style.visibility = 'visible';
-                    }}</script>""")
-            if self.path != "/profile":
+                    }</script>""")
+            if self.path != "/mnjuser/profile":
                 return self.reply("other page")
-            if state["mode"] == "blocked":
-                return self.reply("Access Denied", 403)
-            if state["mode"] == "expired":
+            if state["mode"] in ("expired", "profile_expired"):
                 return self.reply("<script>setTimeout(() => location = '/nlogin/login', 300)</script>")
             self.reply(f"""<div class="updateOn">Uploaded on {state['shown']:%b %d, %Y}</div>
                 {state['control']}<p id="msg"></p><script>
@@ -77,9 +86,8 @@ def site(monkeypatch, tmp_path):
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setattr(app, "PROFILE_URL", f"http://127.0.0.1:{server.server_port}/profile")
     monkeypatch.setattr(app, "PAUSE_SECONDS", (0, 0))
-    monkeypatch.setattr(app, "LOGIN_URL", f"http://127.0.0.1:{server.server_port}/nlogin/login")
+    monkeypatch.setattr(app, "HOME_URL", f"http://127.0.0.1:{server.server_port}/")
     monkeypatch.setattr(app, "DATA", tmp_path)
     monkeypatch.setattr(app, "SESSION", tmp_path / "session.json")
     app.SESSION.write_text('{"cookies": [], "origins": []}')
@@ -142,8 +150,36 @@ def test_pauses_before_each_step(site, monkeypatch):
     monkeypatch.setattr(app, "pause", lambda page, real=app.pause: (waits.append(1), real(page)))
     site["mode"] = "expired"
     run(site, GOOD)
-    # expired profile, login page, email, password, submit, profile, profile, file, reload
-    assert len(waits) == 9
+    # homepage, login button, email, password, submit, profile, file, reload
+    assert len(waits) == 8
+
+
+def test_logs_in_again_when_only_the_profile_says_expired(site, monkeypatch):
+    site["mode"] = "profile_expired"
+    homes = []
+    real = app.open_home
+
+    def open_home(page):
+        homes.append(1)
+        if len(homes) == 2:
+            site["mode"] = "expired"
+        return real(page)
+
+    monkeypatch.setattr(app, "open_home", open_home)
+    assert "uploaded" in run(site, GOOD)
+    assert len(homes) == 2 and site["attempts"] == 1
+
+
+def test_dropped_connection_is_reported_as_blocked(site, monkeypatch):
+    class Page:
+        def wait_for_timeout(self, ms):
+            pass
+
+        def goto(self, *args, **kwargs):
+            raise app.PlaywrightError("Page.goto: net::ERR_HTTP2_PROTOCOL_ERROR at https://example.com")
+
+    with pytest.raises(app.Blocked):
+        app.visit(Page(), "https://example.com")
 
 
 def test_does_not_log_in_while_session_works(site):
@@ -200,6 +236,14 @@ def test_only_update_waits_at_the_start(site, monkeypatch, args, waits):
     assert app.PAUSE_SECONDS == (3, 4)
     assert len(slept) == waits
     assert all(60 <= seconds <= 600 for seconds in slept)
+
+
+def test_judge_needs_evidence():
+    assert "uploaded" in app.judge(None, TODAY, True, TODAY)
+    assert "uploaded" in app.judge(YESTERDAY, TODAY, False, TODAY)
+    for before in (None, TODAY):
+        with pytest.raises(app.UpdaterError):
+            app.judge(before, TODAY, False, TODAY)
 
 
 def test_parse_range():

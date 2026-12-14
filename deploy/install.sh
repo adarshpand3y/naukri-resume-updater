@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the updater on Debian/Ubuntu and prints the cron line to schedule it.
+# Installs the updater on Debian/Ubuntu and prints the cron lines to schedule it.
 # Run from any folder, as the user whose crontab will run it: bash deploy/install.sh
 set -euo pipefail
 
@@ -30,13 +30,14 @@ chmod 600 .env  # holds the Naukri password
 
 $SUDO systemctl enable --now cron
 
-# 08:50 in India, written in this server's own timezone, which is what cron uses.
-CRON_TIME="$(date -d '08:50 +0530' '+%-M %-H')"
-
 echo
 echo "Installed. Test it:"
 echo "  bash $APP_DIR/deploy/run.sh check"
 echo "  bash $APP_DIR/deploy/run.sh update --now"
 echo
-echo "Then run 'crontab -e' and add this line (08:50 IST every day):"
-echo "$CRON_TIME * * * bash $APP_DIR/deploy/run.sh > $APP_DIR/data/cron.log 2>&1"
+echo "Then run 'crontab -e' and add these lines (08:50 and 14:00 IST every day):"
+for INDIA_TIME in 08:50 14:00; do
+  # Cron uses this server's own timezone, so convert from India time.
+  CRON_TIME="$(date -d "$INDIA_TIME +0530" '+%-M %-H')"
+  echo "$CRON_TIME * * * bash $APP_DIR/deploy/run.sh > $APP_DIR/data/cron.log 2>&1"
+done

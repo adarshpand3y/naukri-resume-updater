@@ -37,7 +37,7 @@ Details are in `data/updater.log`, with a screenshot in `data/failure-*.png`.
 |---|---|---|
 | 1 | Upload not confirmed, or another error | Look at the screenshot; the selectors at the top of `naukri_updater.py` may need changing |
 | 2 | Session missing or expired | Set `NAUKRI_EMAIL` and `NAUKRI_PASSWORD`, or run `login` on Windows and copy `session.json` over |
-| 3 | Naukri refused the request | Remove the cron line; the server's IP address may be blocked |
+| 3 | Naukri refused the request | Remove the cron lines; the server's IP address may be blocked |
 | 4 | Automatic login refused (wrong password, OTP or CAPTCHA) | Fix `.env`, or run `login` on Windows and copy `session.json` over |
 
 `data/` holds your login session, resume and screenshots. `.env` holds your password.
