@@ -153,6 +153,7 @@ def read_upload_date(page):
 
 
 def launch(playwright, headless=False):
+    log.info("Starting the browser")
     # Naukri answers headless browsers with 403, so a real window is used.
     # On a server that window lives on a virtual display provided by xvfb-run.
     if not headless and sys.platform.startswith("linux") and not (
@@ -193,6 +194,7 @@ def pause(page):
 
 def visit(page, url):
     pause(page)
+    log.info("Opening %s", url)
     try:
         response = page.goto(url, wait_until="domcontentloaded", timeout=60_000)
     except PlaywrightError as error:
@@ -209,11 +211,14 @@ def open_home(page, timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if page.locator(PROFILE_LINK).count():
+            log.info("Already logged in")
             return True
         if page.locator(LOGIN_BUTTON).filter(visible=True).count():
             # The button could show briefly before a logged-in visitor is redirected.
             page.wait_for_timeout(3000)
-            return page.locator(PROFILE_LINK).count() > 0
+            logged_in = page.locator(PROFILE_LINK).count() > 0
+            log.info("Already logged in" if logged_in else "Not logged in")
+            return logged_in
         page.wait_for_timeout(500)
     raise UpdaterError("The homepage opened but no login button was found; its layout may have changed.")
 
@@ -221,6 +226,7 @@ def open_home(page, timeout=30):
 def open_profile(page):
     """Click through from the homepage to the profile page, where the resume is uploaded."""
     pause(page)
+    log.info("Opening your profile")
     page.locator(PROFILE_LINK).filter(visible=True).first.click()
     wait_for_profile(page)
 
@@ -304,6 +310,7 @@ def upload_resume(page, resume, confirm_timeout=30):
     log.info("Uploading %s (date on profile: %s)", resume["name"], before or "unknown")
     pause(page)
     choose_file(page, resume)
+    log.info("Waiting for Naukri to confirm the upload")
 
     accepted = False
     deadline = time.monotonic() + confirm_timeout
